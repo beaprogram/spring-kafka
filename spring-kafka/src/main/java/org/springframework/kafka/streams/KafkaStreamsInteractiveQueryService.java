@@ -45,6 +45,12 @@ public class KafkaStreamsInteractiveQueryService {
 	private RetryTemplate retryTemplate = new RetryTemplate();
 
 	/**
+	 * Underlying {@link KafkaStreams} from {@link StreamsBuilderFactoryBean}.
+	 */
+	@SuppressWarnings("NullAway.Init")
+	private volatile KafkaStreams kafkaStreams;
+
+	/**
 	 * Construct an instance for querying state stores from the KafkaStreams in the {@link StreamsBuilderFactoryBean}.
 	 * @param streamsBuilderFactoryBean {@link StreamsBuilderFactoryBean} for {@link KafkaStreams}.
 	 */
@@ -70,23 +76,25 @@ public class KafkaStreamsInteractiveQueryService {
 	 * @return queryable store.
 	 */
 	public <T> T retrieveQueryableStore(String storeName, QueryableStoreType<T> storeType) {
-		KafkaStreams kafkaStreams = currentKafkaStreams();
+		populateKafkaStreams();
 		StoreQueryParameters<T> storeQueryParams = StoreQueryParameters.fromNameAndType(storeName, storeType);
 
 		try {
-			return Objects.requireNonNull(this.retryTemplate.execute(() -> kafkaStreams.store(storeQueryParams)));
+			return Objects.requireNonNull(this.retryTemplate.execute(() -> this.kafkaStreams.store(storeQueryParams)));
 		}
 		catch (RetryException ex) {
 			throw new IllegalStateException("Error retrieving state store: " + storeName, ex.getCause());
 		}
 	}
 
-	private KafkaStreams currentKafkaStreams() {
-		// Do not cache: the factory bean creates a new KafkaStreams on every start
-		KafkaStreams kafkaStreams = this.streamsBuilderFactoryBean.getKafkaStreams();
-		Assert.notNull(kafkaStreams, "KafkaStreams cannot be null. " +
-				"Make sure that the corresponding StreamsBuilderFactoryBean has started properly.");
-		return kafkaStreams;
+	private void populateKafkaStreams() {
+		KafkaStreams kafkaStreamsToUse = this.kafkaStreams;
+		if (kafkaStreamsToUse == null) {
+			kafkaStreamsToUse = this.streamsBuilderFactoryBean.getKafkaStreams();
+			Assert.notNull(kafkaStreamsToUse, "KafkaStreams cannot be null. " +
+					"Make sure that the corresponding StreamsBuilderFactoryBean has started properly.");
+			this.kafkaStreams = kafkaStreamsToUse;
+		}
 	}
 
 	/**
@@ -126,20 +134,18 @@ public class KafkaStreamsInteractiveQueryService {
 	 * @return the {@link HostInfo} where the key for the provided store is hosted currently
 	 */
 	public <K> HostInfo getKafkaStreamsApplicationHostInfo(String store, K key, Serializer<K> serializer) {
-		KafkaStreams kafkaStreams = currentKafkaStreams();
+		populateKafkaStreams();
 		try {
-			return getActiveHost(kafkaStreams, store, key, serializer);
+			return getActiveHost(store, key, serializer);
 		}
 		catch (RetryException ex) {
 			throw new IllegalStateException("Error when retrieving state store.", ex.getCause());
 		}
 	}
 
-	private <K> HostInfo getActiveHost(KafkaStreams kafkaStreams, String store, K key, Serializer<K> serializer)
-			throws RetryException {
-
+	private <K> HostInfo getActiveHost(String store, K key, Serializer<K> serializer) throws RetryException {
 		return Objects.requireNonNull(this.retryTemplate.execute(() -> {
-			KeyQueryMetadata keyQueryMetadata = kafkaStreams.queryMetadataForKey(store, key, serializer);
+			KeyQueryMetadata keyQueryMetadata = this.kafkaStreams.queryMetadataForKey(store, key, serializer);
 			if (keyQueryMetadata != null) {
 				return keyQueryMetadata.activeHost();
 			}
